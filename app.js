@@ -5,10 +5,12 @@ C.modules.forEach(m => m.lessons.forEach(l => LESSONS.push({...l, module: m.modu
 const byId = Object.fromEntries(LESSONS.map(l => [l.id, l]));
 const MCQ = window.MCQ || [];
 const PBQS = window.PBQ || [];
+const DRILLS = window.DRILLS || {subnetting:[],ports:[],standards:[],acronyms:[]};
+const AIDS = window.STUDY_AIDS || {cheatIntro:'',cheatSections:[],labsIntro:'',labs:[]};
 const KEY = 'network-plus-portal-v1';
 let S = load();
 function load(){ try { const v = JSON.parse(localStorage.getItem(KEY)); return v ? {...fresh(), ...v} : fresh(); } catch(e){ return fresh(); } }
-function fresh(){ return {status:{}, bookmarks:[], weak:[], scores:[], notes:{}, knownTerms:{}, lastLesson:null, mcq:{}, pbq:{}}; }
+function fresh(){ return {status:{}, bookmarks:[], weak:[], scores:[], notes:{}, knownTerms:{}, lastLesson:null, mcq:{}, pbq:{}, drills:{}, labs:{}}; }
 function save(){ localStorage.setItem(KEY, JSON.stringify(S)); }
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -74,6 +76,11 @@ function viewDashboard(){
     <div><div class="muted small">ACCURACY</div><div class="big">${bankStats().seen?pct(bankStats().correct,bankStats().attempts)+'%':'—'}</div><div class="muted small">${bankStats().attempts} total attempts</div></div>
     <div><div class="muted small">PBQ DRILLS</div><div class="big">${Object.keys(S.pbq||{}).length}/${PBQS.length}</div><div class="muted small">drills attempted</div></div>
   </div><p class="row"><a class="btn" href="#/quiz">MCQ quiz</a><a class="btn ghost" href="#/pbq">PBQ drills</a><a class="btn ghost" href="#/practice">Timed exam</a></p></div>
+  <div class="card"><h2>Study aids</h2><div class="statgrid">
+    <div><div class="muted small">SPEED DRILLS</div><div class="big">${Object.values(S.drills||{}).reduce((a,r)=>a+(r.rounds||0),0)}</div><div class="muted small">rounds · best streak ${Math.max(0,...Object.values(S.drills||{}).map(r=>r.bestStreak||0))}</div></div>
+    <div><div class="muted small">PACKET TRACER LABS</div><div class="big">${AIDS.labs.filter(l=>(S.labs||{})[l.id]).length}/${AIDS.labs.length}</div><div class="muted small">labs completed</div></div>
+    <div><div class="muted small">CHEAT SHEETS</div><div class="big">${AIDS.cheatSections.length}</div><div class="muted small">sections A–H, searchable</div></div>
+  </div><p class="row"><a class="btn" href="#/drills">Speed drills</a><a class="btn ghost" href="#/cheat">Cheat sheets</a><a class="btn ghost" href="#/labs">Packet Tracer labs</a></p></div>
   <div class="card"><h2>Exam domains</h2>${C.domains.map(dom=>{
     const ls = LESSONS.filter(l=>l.domain===dom.domain), dd = doneCount(ls);
     return `<div class="row" style="justify-content:space-between"><span><strong>${dom.domain}. ${esc(dom.name)}</strong> <span class="tag">${dom.weight}% of exam</span></span><span class="muted">${dd}/${ls.length}</span></div>${bar(dd,ls.length)}`;
@@ -486,8 +493,219 @@ function viewSearch(q){
       :'<div class="card muted">Nothing found. Try a term like “VLAN”, “subnet”, or “DNS”.</div>');
 }
 
+
+/* ---------- speed drills ---------- */
+let drillTimers = [];
+const DRILL_MODES = [
+  {id:'subnetting', name:'Subnetting Sprint', desc:'Endless live-generated subnetting — network, broadcast, usable range, masks, same-subnet. Exam core /24–/30 plus wider prefixes.'},
+  {id:'ports', name:'Ports', desc:'Port ↔ service both directions, objective 1.4 pairs plus lesson extras.'},
+  {id:'standards', name:'Standards & Specs', desc:'Cabling categories, Ethernet/Wi-Fi standards, distances, PoE, connectors.'},
+  {id:'acronyms', name:'Acronyms', desc:'Expand the acronym before the choices tempt you.'},
+];
+const ipToInt = ip => ip.split('.').reduce((a,o)=>a*256+ +o,0);
+const intToIp = n => [24,16,8,0].map(s=>Math.floor(n/2**s)%256).join('.');
+function genSubnetting(rand){
+  rand = rand || Math.random;
+  const ri = n => Math.floor(rand()*n);
+  const cidr = rand()<0.8 ? 24+ri(7) : [16,18,20,21,22,23][ri(6)];
+  const block = 2**(32-cidr);
+  const bases = [ipToInt('10.0.0.0'), ipToInt('172.16.0.0'), ipToInt('192.168.0.0')];
+  const spans = [2**24, 2**20, 2**16];
+  const bi = ri(3);
+  const host = bases[bi] + ri(spans[bi]);
+  const network = Math.floor(host/block)*block;
+  const broadcast = network + block - 1;
+  const mask = intToIp(2**32 - block);
+  const types = ['network_address','broadcast_address','first_usable_host','last_usable_host',
+    'usable_host_count','next_subnet','same_subnet','mask_from_cidr','cidr_from_mask','total_addresses'];
+  const type = types[ri(types.length)];
+  const uniq = arr => [...new Set(arr)];
+  function finish(prompt, answer, distractors, explanation){
+    let choices = uniq([answer, ...distractors]).slice(0,4);
+    let pad = 1;
+    while(choices.length<4){ choices.push(String(answer)+' (+'+(pad++)+')'); }
+    return {id:'gen-'+type, type, prompt, answer:String(answer),
+      choices:shuffle(choices.map(String)), explanation};
+  }
+  const A = intToIp;
+  switch(type){
+    case 'network_address': return finish(
+      `What is the network address of host ${A(host)}/${cidr}?`, A(network),
+      [A(broadcast), A(network+block), A(network-block)],
+      `Round down to the block boundary: ${A(network)}/${cidr}. /${cidr} = mask ${mask}, block size ${block} addresses.`);
+    case 'broadcast_address': return finish(
+      `What is the broadcast address of the subnet containing ${A(host)}/${cidr}?`, A(broadcast),
+      [A(network), A(broadcast-1), A(broadcast+block)],
+      `Broadcast = network ${A(network)} + block ${block} − 1 = ${A(broadcast)}.`);
+    case 'first_usable_host': return finish(
+      `What is the first usable host address in ${A(network)}/${cidr}?`, A(network+1),
+      [A(network), A(network+2), A(broadcast)],
+      `First usable = network + 1 = ${A(network+1)} (the network address itself is not assignable).`);
+    case 'last_usable_host': return finish(
+      `What is the last usable host address in ${A(network)}/${cidr}?`, A(broadcast-1),
+      [A(broadcast), A(broadcast-2), A(network)],
+      `Last usable = broadcast − 1 = ${A(broadcast-1)} (broadcast ${A(broadcast)} is not assignable).`);
+    case 'usable_host_count': return finish(
+      `How many usable host addresses does a /${cidr} subnet provide?`, block-2,
+      [block, block/2-2, block*2-2],
+      `2^${32-cidr} − 2 = ${block} − 2 = ${block-2} usable hosts.`);
+    case 'total_addresses': return finish(
+      `How many total addresses (including network and broadcast) are in a /${cidr}?`, block,
+      [block-2, block*2, block/2],
+      `2^${32-cidr} = ${block} total addresses.`);
+    case 'next_subnet': return finish(
+      `A /${cidr} subnet starts at ${A(network)}. What is the next subnet?`, `${A(network+block)}/${cidr}`,
+      [`${A(network+block*2)}/${cidr}`, `${A(broadcast)}/${cidr}`, `${A(network-block)}/${cidr}`],
+      `Next subnet = network + block size ${block} = ${A(network+block)}/${cidr}.`);
+    case 'mask_from_cidr': return finish(
+      `What subnet mask corresponds to /${cidr}?`, mask,
+      [intToIp(2**32-block*2), intToIp(2**32-block/2), intToIp(2**32-block/4)],
+      `/${cidr} sets ${cidr} mask bits: ${mask}.`);
+    case 'cidr_from_mask': return finish(
+      `A host has subnet mask ${mask}. What is its CIDR prefix length?`, '/'+cidr,
+      ['/'+(cidr-1), '/'+(cidr+1), '/'+Math.min(32,cidr+2)],
+      `Mask ${mask} has ${cidr} one-bits, so /${cidr}.`);
+    case 'same_subnet': {
+      const same = rand()<0.5;
+      const other = same ? network + 1 + ri(Math.max(1,block-2)) : network + block + 1 + ri(Math.max(1,block-2));
+      const otherNet = Math.floor(other/block)*block;
+      const yes = `Yes — both in ${A(network)}/${cidr}`;
+      const no = `No — ${A(host)} is in ${A(network)}/${cidr}, ${A(other)} is in ${A(otherNet)}/${cidr}`;
+      return finish(
+        `Are ${A(host)}/${cidr} and ${A(other)}/${cidr} in the same subnet?`,
+        same?yes:no,
+        [same?no:yes, `Yes — both in ${A(network+block)}/${cidr}`,
+         'Cannot tell without the default gateway'],
+        `Apply /${cidr} to both: ${A(host)} → ${A(network)}, ${A(other)} → ${A(otherNet)}; ${same?'equal, so same subnet':'different, so different subnets'}.`);
+    }
+  }
+}
+function drillStats(mode){ return (S.drills||{})[mode] || {rounds:0,bestScore:0,bestStreak:0,answered:0,correct:0}; }
+function viewDrills(){
+  $('#main').innerHTML = `<h1>Speed Drills</h1>
+  <p class="muted">Memorization layer, against the clock. Immediate feedback, streaks tracked, best scores saved in this browser. Subnetting is generated live — it never runs out; the other decks reshuffle.</p>
+  <div class="card"><div class="row">
+    <select id="dMode">${DRILL_MODES.map(m=>`<option value="${m.id}">${m.name}</option>`).join('')}</select>
+    <select id="dFormat"><option value="60">60-second sprint</option><option value="120">2-minute round</option><option value="20q" selected>20 questions</option></select>
+    <button id="dStart">Start drill</button></div>
+    <p class="muted small" id="dDesc"></p></div>
+  <div id="drillArea"></div>
+  <div class="card"><h2>Your drill record</h2><div class="tablewrap"><table>
+    <tr><th>Mode</th><th>Rounds</th><th>Best score</th><th>Best streak</th><th>Accuracy</th></tr>
+    ${DRILL_MODES.map(m=>{const r=drillStats(m.id);
+      return `<tr><td><strong>${m.name}</strong></td><td>${r.rounds||0}</td><td>${r.rounds?r.bestScore+'%':'—'}</td><td>${r.bestStreak||0}</td><td>${r.answered?pct(r.correct,r.answered)+'% ('+r.correct+'/'+r.answered+')':'—'}</td></tr>`;}).join('')}
+  </table></div></div>`;
+  const desc=()=>{ $('#dDesc').textContent = DRILL_MODES.find(m=>m.id===$('#dMode').value).desc; };
+  $('#dMode').onchange=desc; desc();
+  $('#dStart').onclick=()=>runDrill($('#drillArea'), $('#dMode').value, $('#dFormat').value);
+}
+function runDrill(el, mode, format){
+  const timed = format!=='20q';
+  const totalQ = timed ? Infinity : 20;
+  let remain = timed ? +format : 0, elapsed = 0;
+  let asked=0, correct=0, streak=0, bestStreak=0, done=false, advance=null;
+  let deck = mode==='subnetting' ? [] : shuffle(DRILLS[mode]||[]);
+  const misses=[];
+  function nextItem(){
+    if(mode==='subnetting') return genSubnetting();
+    if(!deck.length) deck = shuffle(DRILLS[mode]||[]);
+    return deck.pop();
+  }
+  const clock = setInterval(()=>{ if(done) return;
+    if(timed){ remain--; if(remain<=0){ finish(); return; } }
+    else elapsed++;
+    const t=$('#dTimer'); if(t) t.textContent = timed?remain+'s':Math.floor(elapsed/60)+':'+String(elapsed%60).padStart(2,'0');
+  },1000);
+  drillTimers.push(clock);
+  function finish(){
+    if(done) return; done=true; clearInterval(clock); clearTimeout(advance);
+    const score = asked?pct(correct,asked):0;
+    S.drills=S.drills||{}; const r=S.drills[mode]||(S.drills[mode]={rounds:0,bestScore:0,bestStreak:0,answered:0,correct:0});
+    r.rounds++; r.bestScore=Math.max(r.bestScore,score); r.bestStreak=Math.max(r.bestStreak,bestStreak);
+    r.answered+=asked; r.correct+=correct; r.lastScore=score; r.lastDate=new Date().toISOString().slice(0,10); save();
+    el.innerHTML=`<div class="card"><h2>${DRILL_MODES.find(m=>m.id===mode).name} — ${correct}/${asked} (${score}%)</h2>
+    <p class="muted">Best streak this round: <strong>${bestStreak}</strong> · all-time best score: ${r.bestScore}% · best streak: ${r.bestStreak}${timed?'':` · time ${Math.floor(elapsed/60)}:${String(elapsed%60).padStart(2,'0')}`}</p>
+    <div class="row"><button id="dAgain">Run it again</button><button class="ghost" onclick="route()">Drill menu</button></div></div>
+    ${misses.length?`<div class="card"><h2>Review your misses (${misses.length})</h2>${misses.map(m=>`<div class="explain bad"><p><strong>${esc(m.prompt)}</strong></p><p class="muted">You chose: ${esc(m.yours)}<br>Correct: <strong>${esc(m.answer)}</strong></p><p>${esc(m.explanation||'')}</p></div>`).join('')}</div>`:'<div class="card">No misses. Clean round.</div>'}`;
+    $('#dAgain').onclick=()=>runDrill(el,mode,format);
+  }
+  function show(){
+    if(done) return;
+    if(asked>=totalQ) return finish();
+    const q=nextItem(); let answered=false;
+    el.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between">
+      <span class="muted">${DRILL_MODES.find(m=>m.id===mode).name} · ${timed?asked+' answered':'Question '+(asked+1)+' of 20'} · ✓ ${correct}</span>
+      <span><span class="tag">streak ${streak}</span> <span class="pill" id="dTimer">${timed?remain+'s':'0:00'}</span></span></div>
+      ${timed?'':bar(asked,20)}
+      <p style="font-size:1.08rem">${esc(q.prompt)}</p>
+      <div class="choices">${q.choices.map((c,ci)=>`<button class="choice" data-ci="${ci}"><strong>${'ABCD'[ci]}.</strong> ${esc(c)}</button>`).join('')}</div>
+      <div id="fb"></div></div>`;
+    el.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{
+      if(answered||done) return; answered=true; asked++;
+      const picked=q.choices[+b.dataset.ci], ok=picked===q.answer;
+      if(ok){ correct++; streak++; bestStreak=Math.max(bestStreak,streak); }
+      else { streak=0; misses.push({prompt:q.prompt,yours:picked,answer:q.answer,explanation:q.explanation}); }
+      el.querySelectorAll('.choice').forEach(x=>{ x.disabled=true;
+        if(q.choices[+x.dataset.ci]===q.answer) x.classList.add('right');
+        else if(x===b) x.classList.add('wrong'); });
+      $('#fb').innerHTML=`<div class="explain ${ok?'good':'bad'}"><strong>${ok?'Correct.':'Answer: '+esc(q.answer)+'.'}</strong> ${esc(q.explanation||'')}</div>
+      <button id="dNext">${asked>=totalQ?'See score':'Next →'}</button>`;
+      const go=()=>{ clearTimeout(advance); show(); };
+      $('#dNext').onclick=go;
+      advance=setTimeout(go, ok?1400:3200); drillTimers.push(advance);
+    });
+  }
+  show();
+}
+
+/* ---------- cheat sheets ---------- */
+function viewCheat(){
+  $('#main').innerHTML = `<h1>Cheat Sheets</h1>
+  <div class="card lessonbody">${AIDS.cheatIntro}</div>
+  <div class="row" style="margin:0 0 14px"><input id="cheatSearch" type="search" placeholder="Filter sections… (e.g. PoE, WPA3, syslog)" style="flex:1;min-width:200px">
+  <button class="ghost" id="cheatExpand">Expand all</button><button class="ghost" id="cheatCollapse">Collapse all</button></div>
+  <div id="cheatSections">${AIDS.cheatSections.map((s,i)=>`
+    <details class="card aidsec" data-title="${esc(s.title.toLowerCase())}" ${i===0?'open':''}>
+      <summary><strong>${esc(s.title)}</strong></summary>
+      <div class="lessonbody">${s.html}</div></details>`).join('')}</div>
+  <p class="muted" id="cheatNone" style="display:none">No section matches that filter.</p>`;
+  const secs=[...document.querySelectorAll('.aidsec')];
+  $('#cheatSearch').oninput=e=>{
+    const q=e.target.value.trim().toLowerCase(); let shown=0;
+    secs.forEach(s=>{ const hit=!q||s.textContent.toLowerCase().includes(q);
+      s.style.display=hit?'':'none'; if(hit){shown++; if(q) s.open=true;} });
+    $('#cheatNone').style.display=shown?'none':'';
+  };
+  $('#cheatExpand').onclick=()=>secs.forEach(s=>s.open=true);
+  $('#cheatCollapse').onclick=()=>secs.forEach(s=>s.open=false);
+}
+
+/* ---------- Packet Tracer labs ---------- */
+function viewLabs(openId){
+  const done=AIDS.labs.filter(l=>(S.labs||{})[l.id]).length;
+  $('#main').innerHTML = `<h1>Packet Tracer Labs</h1>
+  <p class="muted">14 hands-on labs, one per module, on one growing small-business network. Saturday lab block material — check each off as you finish it.</p>
+  <div class="card"><div class="row" style="justify-content:space-between"><strong>${done}/${AIDS.labs.length} labs completed</strong><span class="muted small">${pct(done,AIDS.labs.length)}%</span></div>${bar(done,AIDS.labs.length)}</div>
+  <details class="card aidsec"><summary><strong>Getting Packet Tracer + how to use these labs</strong></summary>
+    <div class="lessonbody">${AIDS.labsIntro}</div></details>
+  ${AIDS.labs.map(l=>{ const isDone=!!(S.labs||{})[l.id];
+    return `<details class="card aidsec" id="${l.id}" ${openId===l.id?'open':''}>
+    <summary><span class="${isDone?'st-done':'st-none'}">${isDone?'✓':'○'}</span> <strong>${esc(l.title)}</strong>
+      <span class="tag">${esc(l.time)}</span><div class="muted small" style="margin-top:4px">Module ${esc(l.module)}</div></summary>
+    <div class="lessonbody">${l.html}</div>
+    <label class="row" style="margin-top:14px;cursor:pointer"><input type="checkbox" class="labDone" data-lab="${l.id}" ${isDone?'checked':''}>
+    <strong>Lab completed</strong></label></details>`;}).join('')}`;
+  document.querySelectorAll('.labDone').forEach(cb=>cb.onchange=()=>{
+    S.labs=S.labs||{}; if(cb.checked) S.labs[cb.dataset.lab]=true; else delete S.labs[cb.dataset.lab];
+    save(); viewLabs(cb.dataset.lab);
+    const el=document.getElementById(cb.dataset.lab); if(el) el.scrollIntoView({block:'start'});
+  });
+  if(openId){ const el=document.getElementById(openId); if(el) el.scrollIntoView({block:'start'}); }
+}
+
 /* ---------- router ---------- */
 function route(){
+  drillTimers.forEach(t=>{clearInterval(t);clearTimeout(t);}); drillTimers=[];
   const h = location.hash || '#/dashboard';
   const parts = h.replace('#/','').split('/');
   document.querySelectorAll('#topnav a').forEach(a=>a.classList.toggle('active', a.getAttribute('href')==='#/'+parts[0]));
@@ -501,6 +719,9 @@ function route(){
   else if(parts[0]==='weak') viewWeak();
   else if(parts[0]==='practice') viewPractice();
   else if(parts[0]==='pbq') viewPbq(parts[1]);
+  else if(parts[0]==='drills') viewDrills();
+  else if(parts[0]==='cheat') viewCheat();
+  else if(parts[0]==='labs') viewLabs(parts[1]);
   else if(parts[0]==='search') viewSearch(decodeURIComponent(parts.slice(1).join('/')));
   else viewDashboard();
 }
