@@ -3,10 +3,12 @@ const C = window.COURSE;
 const LESSONS = [];
 C.modules.forEach(m => m.lessons.forEach(l => LESSONS.push({...l, module: m.module, moduleName: m.name})));
 const byId = Object.fromEntries(LESSONS.map(l => [l.id, l]));
+const MCQ = window.MCQ || [];
+const PBQS = window.PBQ || [];
 const KEY = 'network-plus-portal-v1';
 let S = load();
-function load(){ try { return JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch(e){ return fresh(); } }
-function fresh(){ return {status:{}, bookmarks:[], weak:[], scores:[], notes:{}, knownTerms:{}, lastLesson:null}; }
+function load(){ try { const v = JSON.parse(localStorage.getItem(KEY)); return v ? {...fresh(), ...v} : fresh(); } catch(e){ return fresh(); } }
+function fresh(){ return {status:{}, bookmarks:[], weak:[], scores:[], notes:{}, knownTerms:{}, lastLesson:null, mcq:{}, pbq:{}}; }
 function save(){ localStorage.setItem(KEY, JSON.stringify(S)); }
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -66,6 +68,12 @@ function viewDashboard(){
     <div class="card"><div class="muted small">NEEDS REVIEW / WEAK SPOTS</div><div class="big">${review} <span class="muted" style="font-size:1.1rem">lessons ·</span> ${S.weak.length} <span class="muted" style="font-size:1.1rem">weak spots</span></div><p><a class="btn ghost" href="#/weak">Open weak spots</a></p></div>
     <div class="card"><div class="muted small">UP NEXT</div>${nx?`<div style="font-size:1.2rem;font-weight:800;padding-top:6px">${esc(nx.title)}</div><div class="muted small">Module ${nx.module}: ${esc(nx.moduleName)} · Objective ${nx.objective}</div><p><a class="btn" href="#/lesson/${nx.id}">Start lesson</a></p>`:'<div class="big">🎉</div><div class="muted">All 85 lessons mastered. Practice-exam time.</div>'}</div>
   </div>
+  <div class="card"><h2>Practice bank</h2><div class="statgrid">
+    <div><div class="muted small">MCQ BANK</div><div class="big">${MCQ.length}</div><div class="muted small">+ ${allQuestions().length} lesson questions</div></div>
+    <div><div class="muted small">SEEN</div><div class="big">${bankStats().seen}</div><div class="muted small">of ${MCQ.length} MCQs attempted</div></div>
+    <div><div class="muted small">ACCURACY</div><div class="big">${bankStats().seen?pct(bankStats().correct,bankStats().attempts)+'%':'—'}</div><div class="muted small">${bankStats().attempts} total attempts</div></div>
+    <div><div class="muted small">PBQ DRILLS</div><div class="big">${Object.keys(S.pbq||{}).length}/${PBQS.length}</div><div class="muted small">drills attempted</div></div>
+  </div><p class="row"><a class="btn" href="#/quiz">MCQ quiz</a><a class="btn ghost" href="#/pbq">PBQ drills</a><a class="btn ghost" href="#/practice">Timed exam</a></p></div>
   <div class="card"><h2>Exam domains</h2>${C.domains.map(dom=>{
     const ls = LESSONS.filter(l=>l.domain===dom.domain), dd = doneCount(ls);
     return `<div class="row" style="justify-content:space-between"><span><strong>${dom.domain}. ${esc(dom.name)}</strong> <span class="tag">${dom.weight}% of exam</span></span><span class="muted">${dd}/${ls.length}</span></div>${bar(dd,ls.length)}`;
@@ -203,33 +211,235 @@ function quizUI(el, questions, timed){
   }
   show();
 }
+/* ---------- MCQ bank + PBQ drills ---------- */
+function shuffle(a){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+function bankStats(){
+  let seen=0, attempts=0, correct=0; const byDomain={};
+  MCQ.forEach(q=>{ const r=(S.mcq||{})[q.id]; const d=byDomain[q.domain]||(byDomain[q.domain]={total:0,seen:0,attempts:0,correct:0});
+    d.total++; if(r&&r.seen){ seen++; d.seen++; attempts+=r.seen; d.attempts+=r.seen; correct+=r.correct||0; d.correct+=r.correct||0; } });
+  return {seen, attempts, correct, byDomain};
+}
+function recordMcq(q, ok, logWeak){
+  S.mcq = S.mcq || {}; const r = S.mcq[q.id] || (S.mcq[q.id]={seen:0,correct:0});
+  r.seen++; if(ok) r.correct++;
+  if(!ok && logWeak) S.weak.push({id:Date.now()+Math.floor(Math.random()*1e6), lesson:null,
+    text:`[Objective ${q.objective}] ${q.q} — Correct: ${q.choices[q.answer]}. ${q.explanation}`,
+    date:new Date().toISOString().slice(0,10)});
+  save();
+}
+function pickMcq(pool, n, preferUnseen){
+  if(!preferUnseen) return shuffle(pool).slice(0,n);
+  const unseen = shuffle(pool.filter(q=>!(S.mcq||{})[q.id]));
+  const seen = shuffle(pool.filter(q=>(S.mcq||{})[q.id]));
+  return unseen.concat(seen).slice(0,n);
+}
+function domainWeightedMcq(n){
+  const picked=[]; let assigned=0;
+  C.domains.forEach((d,i)=>{ const want = i===C.domains.length-1 ? n-assigned : Math.round(n*d.weight/100);
+    assigned+=want; picked.push(...pickMcq(MCQ.filter(q=>q.domain===d.domain), want, true)); });
+  return shuffle(picked).slice(0,n);
+}
+function mcqQuizUI(el, questions){
+  let i=0, correct=0;
+  function show(){
+    if(i>=questions.length){
+      el.innerHTML=`<div class="card"><h2>Done — ${correct}/${questions.length} (${pct(correct,questions.length)}%)</h2>
+      <p class="muted">Misses were logged to Weak Spots with their objective. Seen questions are deprioritized next time.</p>
+      <div class="row"><button onclick="route()">New quiz</button><button class="ghost" onclick="location.hash='#/weak'">Weak spots</button></div></div>`;
+      return;
+    }
+    const q=questions[i]; let answered=false;
+    el.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><span class="muted">Question ${i+1} of ${questions.length}</span>
+    <span><span class="tag">Domain ${q.domain}</span><span class="tag">Objective ${q.objective}</span>${q.scenario?'<span class="tag">Scenario</span>':''}</span></div>
+    ${bar(i,questions.length)}<p style="font-size:1.08rem">${esc(q.q)}</p>
+    <div class="choices">${q.choices.map((c,ci)=>`<button class="choice" data-ci="${ci}"><strong>${'ABCD'[ci]}.</strong> ${esc(c)}</button>`).join('')}</div>
+    <div id="fb"></div></div>`;
+    el.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{
+      if(answered) return; answered=true;
+      const ci=+b.dataset.ci, ok=ci===q.answer; if(ok) correct++;
+      recordMcq(q, ok, true);
+      el.querySelectorAll('.choice').forEach((x,xi)=>{ x.disabled=true;
+        if(xi===q.answer) x.classList.add('right'); else if(xi===ci) x.classList.add('wrong'); });
+      $('#fb').innerHTML=`<div class="explain ${ok?'good':'bad'}"><strong>${ok?'Correct.':'Not quite — answer is '+'ABCD'[q.answer]+'.'}</strong> ${esc(q.explanation)}</div>
+      <button id="nextQ">${i+1>=questions.length?'See score':'Next question →'}</button>`;
+      $('#nextQ').onclick=()=>{ i++; show(); };
+    });
+  }
+  show();
+}
 function viewQuiz(){
-  const qs = allQuestions();
-  $('#main').innerHTML = `<h1>Quiz</h1><p class="muted">${qs.length} check-yourself questions from the lessons. Answer out loud, reveal, grade yourself honestly. Misses go to Weak Spots automatically.</p>
-  <div class="card"><div class="row"><select id="qScope"><option value="0">All modules</option>${C.modules.map(m=>`<option value="${m.module}">Module ${m.module}: ${esc(m.name)}</option>`).join('')}</select>
-  <select id="qCount"><option>10</option><option>20</option><option>30</option></select>
-  <button id="qStart">Start quiz</button></div></div><div id="quizArea"></div>`;
-  $('#qStart').onclick = () => {
-    const scope=+$('#qScope').value, n=+$('#qCount').value;
-    const pool = qs.filter(q=>!scope||q.module===scope).sort(()=>Math.random()-.5).slice(0,n);
-    quizUI($('#quizArea'), pool, false);
-  };
+  const qs = allQuestions(); const st = bankStats();
+  $('#main').innerHTML = `<h1>Quiz</h1>
+  <div class="tabs"><button id="tabMcq" class="on">MCQ bank (${MCQ.length})</button><button id="tabLesson">Lesson check-yourself (${qs.length})</button></div>
+  <div id="quizSetup"></div><div id="quizArea"></div>`;
+  function mcqSetup(){
+    $('#tabMcq').classList.add('on'); $('#tabLesson').classList.remove('on');
+    const objectives=[...new Set(MCQ.map(q=>q.objective))].sort();
+    $('#quizSetup').innerHTML=`<div class="card"><p class="muted">Original multiple-choice bank, domain-weighted to the exam. Immediate feedback with explanations; misses auto-log to Weak Spots. Seen: <strong>${st.seen}/${MCQ.length}</strong>${st.seen?` · accuracy <strong>${pct(st.correct,st.attempts)}%</strong> over ${st.attempts} attempts`:''}.</p>
+    <div class="statgrid">${C.domains.map(d=>{const b=st.byDomain[d.domain]||{total:0,seen:0,attempts:0,correct:0};
+      return `<div><div class="muted small">D${d.domain} ${esc(d.name).toUpperCase()} (${d.weight}%)</div><div><strong>${b.total}</strong> questions · ${b.seen} seen${b.attempts?` · ${pct(b.correct,b.attempts)}%`:''}</div>${bar(b.seen,b.total)}</div>`;}).join('')}</div>
+    <div class="row" style="margin-top:10px"><select id="mDomain"><option value="0">All domains (exam-weighted mix)</option>${C.domains.map(d=>`<option value="${d.domain}">Domain ${d.domain}: ${esc(d.name)}</option>`).join('')}</select>
+    <select id="mObjective"><option value="">All objectives</option>${objectives.map(o=>`<option>${o}</option>`).join('')}</select>
+    <select id="mCount"><option>10</option><option selected>20</option><option>30</option><option>50</option></select>
+    <label class="muted small"><input type="checkbox" id="mUnseen" checked> Prefer unseen</label>
+    <button id="mStart">Start MCQ quiz</button></div></div>`;
+    $('#mStart').onclick=()=>{
+      const dom=+$('#mDomain').value, obj=$('#mObjective').value, n=+$('#mCount').value;
+      let pool=MCQ.filter(q=>(!dom||q.domain===dom)&&(!obj||q.objective===obj));
+      if(!pool.length){ alert('No questions match that filter.'); return; }
+      const picked = (!dom&&!obj) ? domainWeightedMcq(Math.min(n,pool.length)) : pickMcq(pool, Math.min(n,pool.length), $('#mUnseen').checked);
+      mcqQuizUI($('#quizArea'), picked);
+    };
+  }
+  function lessonSetup(){
+    $('#tabLesson').classList.add('on'); $('#tabMcq').classList.remove('on');
+    $('#quizSetup').innerHTML=`<div class="card"><p class="muted">${qs.length} check-yourself questions from the lessons. Answer out loud, reveal, grade yourself honestly. Misses go to Weak Spots automatically.</p>
+    <div class="row"><select id="qScope"><option value="0">All modules</option>${C.modules.map(m=>`<option value="${m.module}">Module ${m.module}: ${esc(m.name)}</option>`).join('')}</select>
+    <select id="qCount"><option>10</option><option>20</option><option>30</option></select>
+    <button id="qStart">Start quiz</button></div></div>`;
+    $('#qStart').onclick=()=>{ const scope=+$('#qScope').value, n=+$('#qCount').value;
+      quizUI($('#quizArea'), shuffle(qs.filter(q=>!scope||q.module===scope)).slice(0,n), false); };
+  }
+  $('#tabMcq').onclick=mcqSetup; $('#tabLesson').onclick=lessonSetup; mcqSetup();
+}
+
+/* PBQ drills */
+function pbqRun(el, drill, onDone){
+  let i=0, correct=0;
+  function show(){
+    if(i>=drill.parts.length){
+      const score=pct(correct, drill.parts.length);
+      S.pbq=S.pbq||{}; const r=S.pbq[drill.id]||(S.pbq[drill.id]={attempts:0,best:0});
+      r.attempts++; r.best=Math.max(r.best,score); r.last=score; save();
+      el.innerHTML=`<div class="card"><h2>${esc(drill.title)} — ${correct}/${drill.parts.length} (${score}%)</h2>
+      <p class="muted">Best score on this drill: ${r.best}% · attempts: ${r.attempts}</p>
+      <div class="row"><button onclick="location.hash='#/pbq'">All drills</button>${onDone?'<button id="pbqCont">Continue exam →</button>':''}</div></div>`;
+      if(onDone) $('#pbqCont').onclick=()=>onDone(correct, drill.parts.length);
+      return;
+    }
+    const part=drill.parts[i]; let answered=false;
+    el.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><span class="muted">${esc(drill.title)} · Part ${i+1} of ${drill.parts.length}</span>
+    <span><span class="tag">Domain ${drill.domain}</span><span class="tag">Objective ${drill.objective}</span></span></div>
+    ${bar(i,drill.parts.length)}<p>${esc(drill.scenario)}</p><div class="exhibit">${esc(drill.exhibit)}</div>
+    <p style="font-size:1.05rem"><strong>${esc(part.q)}</strong></p>
+    <div class="choices">${part.choices.map((c,ci)=>`<button class="choice" data-ci="${ci}"><strong>${'ABCD'[ci]}.</strong> ${esc(c)}</button>`).join('')}</div>
+    <div id="fb"></div></div>`;
+    el.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{
+      if(answered) return; answered=true;
+      const ci=+b.dataset.ci, ok=ci===part.answer; if(ok) correct++;
+      el.querySelectorAll('.choice').forEach((x,xi)=>{ x.disabled=true;
+        if(xi===part.answer) x.classList.add('right'); else if(xi===ci) x.classList.add('wrong'); });
+      $('#fb').innerHTML=`<div class="explain ${ok?'good':'bad'}"><strong>${ok?'Correct.':'Not quite — answer is '+'ABCD'[part.answer]+'.'}</strong> ${esc(part.explanation)}</div>
+      <button id="nextP">${i+1>=drill.parts.length?'See drill score':'Next part →'}</button>`;
+      $('#nextP').onclick=()=>{ i++; show(); };
+    });
+  }
+  show();
+}
+function viewPbq(id){
+  if(id){ const d=PBQS.find(x=>x.id===id);
+    if(!d){ $('#main').innerHTML='<h1>Drill not found</h1>'; return; }
+    $('#main').innerHTML=`<div class="muted small"><a href="#/pbq">PBQ Drills</a></div><h1>${esc(d.title)}</h1><div id="pbqArea"></div>`;
+    pbqRun($('#pbqArea'), d, null); window.scrollTo(0,0); return;
+  }
+  $('#main').innerHTML=`<h1>PBQ Drills</h1><p class="muted">${PBQS.length} multi-part scenario drills with exhibits — subnet design, ACL packet-walks, routing tables, wireless surveys, logs, and more. Scored per part with explanations; best scores save here.</p>`+
+  C.domains.map(dom=>{ const ds=PBQS.filter(d=>d.domain===dom.domain); if(!ds.length) return '';
+    return `<div class="card"><h2 style="margin-top:0">Domain ${dom.domain}: ${esc(dom.name)}</h2>`+
+    ds.map(d=>{ const r=(S.pbq||{})[d.id];
+      return `<div class="row" style="justify-content:space-between;padding:6px 0"><a href="#/pbq/${d.id}"><strong>${esc(d.title)}</strong></a>
+      <span class="muted small">Objective ${d.objective} · ${d.parts.length} parts${r?` · best ${r.best}% (${r.attempts} attempt${r.attempts===1?'':'s'})`:' · not attempted'}</span></div>`;}).join('')+'</div>';
+  }).join('');
+}
+
+/* timed practice exams (MCQ bank, optional PBQ drills) */
+function examUI(el, mcqs, drills){
+  const items=[...mcqs.map(q=>({type:'mcq',q})), ...drills.map(d=>({type:'pbq',d}))];
+  const totalMin = mcqs.length + drills.length*5;
+  let i=0, remain=totalMin*60, timer=null;
+  const answers=new Array(items.length).fill(null); // mcq: choice idx; pbq: array of idx
+  function finish(){
+    clearInterval(timer);
+    let points=0; const maxPoints=mcqs.length+drills.length;
+    const byDom={}; const misses=[];
+    items.forEach((it,idx)=>{
+      if(it.type==='mcq'){ const q=it.q, ok=answers[idx]===q.answer;
+        const d=byDom[q.domain]||(byDom[q.domain]={got:0,of:0}); d.of++; if(ok){points++;d.got++;}
+        recordMcq(q, ok, true);
+        if(!ok) misses.push({title:`Objective ${q.objective} · ${q.q}`, yours:answers[idx]==null?'(no answer)':q.choices[answers[idx]], right:q.choices[q.answer], why:q.explanation});
+      } else { const d=it.d, got=d.parts.filter((p,pi)=>answers[idx]&&answers[idx][pi]===p.answer).length;
+        const frac=d.parts.length?got/d.parts.length:0; points+=frac;
+        const dd=byDom[d.domain]||(byDom[d.domain]={got:0,of:0}); dd.of++; dd.got+=frac;
+        S.pbq=S.pbq||{}; const r=S.pbq[d.id]||(S.pbq[d.id]={attempts:0,best:0});
+        r.attempts++; r.best=Math.max(r.best,pct(got,d.parts.length)); r.last=pct(got,d.parts.length);
+        d.parts.forEach((p,pi)=>{ if(!answers[idx]||answers[idx][pi]!==p.answer)
+          misses.push({title:`PBQ ${d.title} · ${p.q}`, yours:!answers[idx]||answers[idx][pi]==null?'(no answer)':p.choices[answers[idx][pi]], right:p.choices[p.answer], why:p.explanation}); });
+      }
+    });
+    const score=Math.round(100*points/maxPoints);
+    S.scores.push({date:new Date().toISOString().slice(0,10), score, total:maxPoints, mode:drills.length?'exam+pbq':'exam'}); save();
+    el.innerHTML=`<div class="card"><h2>Exam complete — ${score}%</h2>
+    <p class="muted">${points.toFixed(1)} of ${maxPoints} points (${mcqs.length} MCQs${drills.length?` + ${drills.length} PBQ drills, each worth 1 point by parts correct`:''}). ${score>=85?'At or above the 85% readiness bar.':'Below the 85% bar — review the misses below; they are logged to Weak Spots.'} Score saved to your log.</p>
+    <h3>By domain</h3>${C.domains.filter(d=>byDom[d.domain]).map(d=>{const b=byDom[d.domain];
+      return `<div class="row" style="justify-content:space-between"><span><strong>D${d.domain} ${esc(d.name)}</strong> <span class="tag">${d.weight}% of exam</span></span><span>${b.got.toFixed(1)}/${b.of} · ${pct(b.got,b.of)}%</span></div>${bar(b.got,b.of)}`;}).join('')}
+    <div class="row"><button onclick="route()">Back to practice</button><button class="ghost" onclick="location.hash='#/weak'">Weak spots</button></div></div>
+    ${misses.length?`<div class="card"><h2>Review your misses (${misses.length})</h2>${misses.map(m=>`<div class="explain bad"><p><strong>${esc(m.title)}</strong></p><p class="muted">You chose: ${esc(m.yours)}<br>Correct: <strong>${esc(m.right)}</strong></p><p>${esc(m.why)}</p></div>`).join('')}</div>`:'<div class="card">No misses. Clean run.</div>'}`;
+    window.scrollTo(0,0);
+  }
+  function show(){
+    if(i>=items.length) return finish();
+    const it=items[i];
+    const head=`<div class="row" style="justify-content:space-between"><span class="muted">Item ${i+1} of ${items.length}${it.type==='pbq'?' · PBQ drill':''}</span><span class="pill" id="timer"></span></div>${bar(i,items.length)}`;
+    if(it.type==='mcq'){ const q=it.q;
+      el.innerHTML=`<div class="card">${head}<p><span class="tag">Domain ${q.domain}</span><span class="tag">Objective ${q.objective}</span></p>
+      <p style="font-size:1.08rem">${esc(q.q)}</p>
+      <div class="choices">${q.choices.map((c,ci)=>`<button class="choice ${answers[i]===ci?'sel':''}" data-ci="${ci}"><strong>${'ABCD'[ci]}.</strong> ${esc(c)}</button>`).join('')}</div>
+      <div class="row">${i>0?'<button class="ghost" id="prevI">← Previous</button>':''}<button id="nextI">${i+1>=items.length?'Finish exam':'Next →'}</button>
+      <span class="muted small">No feedback until the end, like the real thing.</span></div></div>`;
+      el.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{ answers[i]=+b.dataset.ci;
+        el.querySelectorAll('.choice').forEach(x=>x.classList.toggle('sel',+x.dataset.ci===answers[i])); });
+    } else { const d=it.d; if(!answers[i]) answers[i]=new Array(d.parts.length).fill(null);
+      el.innerHTML=`<div class="card">${head}<h2>${esc(d.title)}</h2><p>${esc(d.scenario)}</p><div class="exhibit">${esc(d.exhibit)}</div>
+      ${d.parts.map((p,pi)=>`<p style="margin-top:16px"><strong>Part ${pi+1}. ${esc(p.q)}</strong></p>
+        <div class="choices">${p.choices.map((c,ci)=>`<button class="choice ${answers[i][pi]===ci?'sel':''}" data-pi="${pi}" data-ci="${ci}"><strong>${'ABCD'[ci]}.</strong> ${esc(c)}</button>`).join('')}</div>`).join('')}
+      <div class="row">${i>0?'<button class="ghost" id="prevI">← Previous</button>':''}<button id="nextI">${i+1>=items.length?'Finish exam':'Next →'}</button></div></div>`;
+      el.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{ const pi=+b.dataset.pi; answers[i][pi]=+b.dataset.ci;
+        el.querySelectorAll(`.choice[data-pi="${pi}"]`).forEach(x=>x.classList.toggle('sel',+x.dataset.ci===answers[i][pi])); });
+    }
+    const prev=$('#prevI'); if(prev) prev.onclick=()=>{ i--; show(); };
+    $('#nextI').onclick=()=>{ i++; show(); };
+    const t=$('#timer'); if(t) t.textContent=Math.floor(remain/60)+':'+String(remain%60).padStart(2,'0');
+  }
+  timer=setInterval(()=>{ remain--; const t=$('#timer');
+    if(t) t.textContent=Math.floor(Math.max(remain,0)/60)+':'+String(Math.max(remain,0)%60).padStart(2,'0');
+    if(remain<=0) finish(); },1000);
+  show();
 }
 function viewPractice(){
   const qs = allQuestions();
   $('#main').innerHTML = `<h1>Practice Exams</h1>
-  <div class="card"><h2>Timed practice</h2><p class="muted">Domain-weighted mix from lesson questions, 1 minute per question, self-graded. Score logs automatically. Book the real exam after two 85%+ scores.</p>
-  <div class="row"><select id="pCount"><option>30</option><option>60</option><option>90</option></select><button id="pStart">Start timed practice</button></div></div>
+  <div class="card"><h2>Timed MCQ exam</h2><p class="muted">Domain-weighted from the ${MCQ.length}-question MCQ bank, 1 minute per question, no feedback until the end — then a per-domain breakdown and full miss review with explanations. Unseen questions come first. Book the real exam after two 85%+ scores.</p>
+  <div class="row"><select id="pCount"><option>30</option><option>60</option><option selected>90</option></select>
+  <label class="muted small" id="pbqOpt"><input type="checkbox" id="pPbq"> Include 3 PBQ drills (87 MCQ + 3 drills = 90-item simulation)</label>
+  <button id="pStart">Start timed exam</button></div>
+  <p class="muted small">Prefer the old self-graded lesson questions? <button class="ghost" id="pLesson" style="padding:4px 12px">Timed lesson-question practice</button></p></div>
   <div id="quizArea"></div>
-  <div class="card"><h2>Score log</h2>${S.scores.length?`<div class="tablewrap"><table><tr><th>Date</th><th>Score</th><th>Questions</th></tr>${S.scores.slice().reverse().map(s=>`<tr><td>${s.date}</td><td>${s.score}%</td><td>${s.total}</td></tr>`).join('')}</table></div>`:'<p class="muted">No practice scores logged yet.</p>'}
+  <div class="card"><h2>Score log</h2>${S.scores.length?`<div class="tablewrap"><table><tr><th>Date</th><th>Score</th><th>Questions</th><th>Type</th></tr>${S.scores.slice().reverse().map(s=>`<tr><td>${s.date}</td><td>${s.score}%</td><td>${s.total}</td><td>${esc(s.mode||'lesson/manual')}</td></tr>`).join('')}</table></div>`:'<p class="muted">No practice scores logged yet.</p>'}
   <h3>Log a score manually</h3><div class="row"><input type="date" id="mDate" value="${new Date().toISOString().slice(0,10)}"><input type="number" id="mScore" min="0" max="100" placeholder="Score %"><button class="ghost" id="mAdd">Add</button></div></div>`;
-  $('#pStart').onclick = () => {
+  const syncPbq=()=>{ $('#pbqOpt').style.display = $('#pCount').value==='90' ? '' : 'none'; };
+  $('#pCount').onchange=syncPbq; syncPbq();
+  $('#pStart').onclick=()=>{
+    const n=+$('#pCount').value, withPbq = n===90 && $('#pPbq').checked;
+    const mcqs=domainWeightedMcq(withPbq?87:n);
+    const drills=withPbq?shuffle(PBQS).slice(0,3):[];
+    examUI($('#quizArea'), mcqs, drills);
+  };
+  $('#pLesson').onclick=()=>{
     const n=+$('#pCount').value, picked=[];
     C.domains.forEach(d=>{ const want=Math.round(n*d.weight/100);
-      picked.push(...qs.filter(q=>q.domain===d.domain).sort(()=>Math.random()-.5).slice(0,want)); });
-    quizUI($('#quizArea'), picked.sort(()=>Math.random()-.5).slice(0,n), true);
+      picked.push(...shuffle(qs.filter(q=>q.domain===d.domain)).slice(0,want)); });
+    quizUI($('#quizArea'), shuffle(picked).slice(0,n), true);
   };
-  $('#mAdd').onclick = () => { const v=+$('#mScore').value; if(!v&&v!==0) return;
+  $('#mAdd').onclick=()=>{ const v=+$('#mScore').value; if(!v&&v!==0) return;
     S.scores.push({date:$('#mDate').value, score:v, total:'manual'}); save(); viewPractice(); };
 }
 
@@ -290,6 +500,7 @@ function route(){
   else if(parts[0]==='schedule') viewSchedule();
   else if(parts[0]==='weak') viewWeak();
   else if(parts[0]==='practice') viewPractice();
+  else if(parts[0]==='pbq') viewPbq(parts[1]);
   else if(parts[0]==='search') viewSearch(decodeURIComponent(parts.slice(1).join('/')));
   else viewDashboard();
 }
