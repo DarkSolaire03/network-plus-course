@@ -1,0 +1,299 @@
+'use strict';
+const C = window.COURSE;
+const LESSONS = [];
+C.modules.forEach(m => m.lessons.forEach(l => LESSONS.push({...l, module: m.module, moduleName: m.name})));
+const byId = Object.fromEntries(LESSONS.map(l => [l.id, l]));
+const KEY = 'network-plus-portal-v1';
+let S = load();
+function load(){ try { return JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch(e){ return fresh(); } }
+function fresh(){ return {status:{}, bookmarks:[], weak:[], scores:[], notes:{}, knownTerms:{}, lastLesson:null}; }
+function save(){ localStorage.setItem(KEY, JSON.stringify(S)); }
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const doneCount = list => list.filter(l => S.status[l.id] === 'done').length;
+const pct = (a,b) => b ? Math.round(100*a/b) : 0;
+function statusIcon(id){ const s=S.status[id]; return s==='done'?'<span class="st-done">✓</span>':s==='review'?'<span class="st-review">!</span>':'<span class="st-none">○</span>'; }
+function nextLesson(){ return LESSONS.find(l => S.status[l.id] !== 'done') || null; }
+
+/* ---------- schedule data ---------- */
+const WEEKS = [
+ [1,'Jan 4–10','2027-01-04','Module 1: Explaining Network Topologies (light week — court Thu Jan 7, no study that day)',6],
+ [2,'Jan 11–17','2027-01-11','Module 2: Supporting Cabling and Physical Installations, first 9 lessons',9],
+ [3,'Jan 18–24','2027-01-18','Module 2 last 4 + Module 3: Configuring Interfaces and Switches (5) + Module 4 first 2',11],
+ [4,'Jan 25–31','2027-01-25','Module 4: Configuring Network Addressing, last 8 (subnetting — 15-min drill daily) + Module 5 first 3',11],
+ [5,'Feb 1–7','2027-02-01','Module 5 last 2 + Module 6: Implementing Network Services (5) + Module 7: Explaining Application Services (2) + Module 8 first 2',11],
+ [6,'Feb 8–14','2027-02-08','Module 8: Supporting Network Management, last 11',11],
+ [7,'Feb 15–21','2027-02-15','Module 9: Explaining Network Security Concepts (3) + Module 10 first 8',11],
+ [8,'Feb 22–28','2027-02-22','Module 10 last 2 + Module 11: Supporting Network Security Design (2) + Module 12: Configuring Wireless Networks (4) + Module 13: Comparing Remote Access Methods (2) + Module 14 first 1',11],
+ [9,'Mar 1–7','2027-03-01','Module 14: Summarizing Cloud Concepts, last 4 + Network Sandbox labs + Practice Exam 1',4],
+ [10,'Mar 8–14','2027-03-08','Practice Exams 2–3, weak-spots burn-down. Book the real exam only after two 85%+ scores',0],
+];
+function currentWeek(){
+  const now = new Date(); now.setHours(0,0,0,0);
+  const start = new Date('2027-01-04T00:00:00');
+  if (now < start) return {before:true, days: Math.ceil((start-now)/864e5)};
+  const idx = Math.floor((now-start)/(7*864e5));
+  return idx < 10 ? {week: WEEKS[idx]} : {after:true};
+}
+
+/* ---------- sidebar ---------- */
+let openMods = new Set([1]);
+function renderSidebar(currentId){
+  const cur = currentId ? byId[currentId] : null;
+  if (cur) openMods.add(cur.module);
+  $('#sidebar').innerHTML = '<div class="small muted" style="padding:0 4px 6px">COURSE · 14 MODULES · 85 LESSONS</div>' +
+    C.modules.map(m => {
+      const d = doneCount(m.lessons);
+      const open = openMods.has(m.module);
+      return `<button class="modhead" data-mod="${m.module}">${open?'▾':'▸'} ${m.module}. ${esc(m.name)}<span class="cnt">${d}/${m.lessons.length}</span></button>` +
+        (open ? m.lessons.map(l => `<a class="lessonlink ${l.id===currentId?'current':''}" href="#/lesson/${l.id}">${statusIcon(l.id)}<span>${esc(l.title)}</span><span class="obj">${l.objective}</span></a>`).join('') : '');
+    }).join('');
+  document.querySelectorAll('.modhead').forEach(b => b.onclick = () => {
+    const n = +b.dataset.mod; openMods.has(n) ? openMods.delete(n) : openMods.add(n); renderSidebar(currentId);
+  });
+}
+
+/* ---------- views ---------- */
+function bar(a,b){ return `<div class="bar"><i style="width:${pct(a,b)}%"></i></div>`; }
+function viewDashboard(){
+  const d = doneCount(LESSONS), nx = nextLesson(), cw = currentWeek();
+  const review = LESSONS.filter(l => S.status[l.id]==='review').length;
+  $('#main').innerHTML = `
+  <h1>Dashboard</h1>
+  <div class="grid">
+    <div class="card"><div class="muted small">OVERALL PROGRESS</div><div class="big">${d}/85</div>${bar(d,85)}<div class="muted small">${pct(d,85)}% of lessons mastered</div></div>
+    <div class="card"><div class="muted small">SCHEDULE</div><div class="big" style="font-size:1.35rem;padding-top:8px">${cw.before?`Starts in ${cw.days} day${cw.days===1?'':'s'}`:cw.after?'Practice phase':`Week ${cw.week[0]} of 10`}</div><div class="muted small">${cw.before?'Monday, January 4, 2027':cw.after?'Book the exam after two 85%+ practice scores':esc(cw.week[3])}</div><p><a class="btn ghost" href="#/schedule">View schedule</a></p></div>
+    <div class="card"><div class="muted small">NEEDS REVIEW / WEAK SPOTS</div><div class="big">${review} <span class="muted" style="font-size:1.1rem">lessons ·</span> ${S.weak.length} <span class="muted" style="font-size:1.1rem">weak spots</span></div><p><a class="btn ghost" href="#/weak">Open weak spots</a></p></div>
+    <div class="card"><div class="muted small">UP NEXT</div>${nx?`<div style="font-size:1.2rem;font-weight:800;padding-top:6px">${esc(nx.title)}</div><div class="muted small">Module ${nx.module}: ${esc(nx.moduleName)} · Objective ${nx.objective}</div><p><a class="btn" href="#/lesson/${nx.id}">Start lesson</a></p>`:'<div class="big">🎉</div><div class="muted">All 85 lessons mastered. Practice-exam time.</div>'}</div>
+  </div>
+  <div class="card"><h2>Exam domains</h2>${C.domains.map(dom=>{
+    const ls = LESSONS.filter(l=>l.domain===dom.domain), dd = doneCount(ls);
+    return `<div class="row" style="justify-content:space-between"><span><strong>${dom.domain}. ${esc(dom.name)}</strong> <span class="tag">${dom.weight}% of exam</span></span><span class="muted">${dd}/${ls.length}</span></div>${bar(dd,ls.length)}`;
+  }).join('')}</div>
+  <div class="card"><h2>Modules</h2>${C.modules.map(m=>{
+    const dd = doneCount(m.lessons);
+    return `<div class="row" style="justify-content:space-between"><a href="#/lesson/${m.lessons[0].id}"><strong>${m.module}. ${esc(m.name)}</strong></a><span class="muted">${dd}/${m.lessons.length}</span></div>${bar(dd,m.lessons.length)}`;
+  }).join('')}</div>
+  <div class="card"><h2>Your data</h2><p class="muted small">Progress, bookmarks, weak spots, notes, and scores save in this browser only. Export a backup or move it to another device:</p>
+  <div class="row"><button class="ghost" id="exportBtn">Export progress (JSON)</button>
+  <label class="btn ghost" style="cursor:pointer">Import progress<input type="file" id="importFile" accept="application/json" hidden></label>
+  <button class="ghost" id="resetBtn">Reset all progress</button></div></div>`;
+  $('#exportBtn').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(S,null,2)],{type:'application/json'}));
+    a.download = 'network-plus-progress.json'; a.click(); URL.revokeObjectURL(a.href);
+  };
+  $('#importFile').onchange = e => {
+    const f = e.target.files[0]; if(!f) return;
+    f.text().then(t => { const v = JSON.parse(t); if(!v.status) throw 0; S = {...fresh(), ...v}; save(); route(); alert('Progress imported.'); })
+      .catch(()=>alert('That file does not look like a progress export.'));
+  };
+  $('#resetBtn').onclick = () => { if(confirm('Reset ALL progress, weak spots, notes, and scores in this browser?')){ S = fresh(); save(); route(); } };
+}
+
+function viewCourse(){
+  $('#main').innerHTML = '<h1>Course</h1><p class="muted">14 modules · 85 lessons. Pick a lesson from the menu, or jump in:</p>' +
+    C.modules.map(m=>`<div class="card"><h2 style="margin-top:0">${m.module}. ${esc(m.name)}</h2>
+      <div class="muted small">${doneCount(m.lessons)}/${m.lessons.length} mastered</div>${bar(doneCount(m.lessons),m.lessons.length)}
+      ${m.lessons.map(l=>`<a class="lessonlink" href="#/lesson/${l.id}">${statusIcon(l.id)}<span>${esc(l.title)}</span><span class="obj">Objective ${l.objective}</span></a>`).join('')}</div>`).join('');
+}
+
+function viewLesson(id){
+  const l = byId[id]; if(!l){ $('#main').innerHTML='<h1>Lesson not found</h1>'; return; }
+  S.lastLesson = id; save();
+  const i = LESSONS.indexOf(l), prev = LESSONS[i-1], next = LESSONS[i+1];
+  const st = S.status[id], bm = S.bookmarks.includes(id);
+  $('#main').innerHTML = `
+  <div class="muted small"><a href="#/course">Course</a> › Module ${l.module}: ${esc(l.moduleName)}</div>
+  <h1>${esc(l.title)}</h1>
+  <p><span class="tag">Objective ${l.objective}</span><span class="tag">Domain ${l.domain}</span><span class="tag">${l.words} words</span>
+  <button class="ghost" id="bmBtn" style="padding:4px 12px">${bm?'★ Bookmarked':'☆ Bookmark'}</button></p>
+  <div class="card lessonbody">${l.html}</div>
+  <div class="card"><h2>Your notes</h2><textarea id="noteBox" placeholder="Write it in your own words…">${esc(S.notes[id]||'')}</textarea>
+  <p class="muted small">Saves automatically in this browser.</p></div>
+  <div class="card"><div class="row">
+    <button id="doneBtn">${st==='done'?'✓ Mastered (tap to undo)':'Mark mastered'}</button>
+    <button class="warnbtn" id="reviewBtn">${st==='review'?'! Needs review (tap to undo)':'Needs review'}</button>
+    <button class="ghost" id="weakBtn">+ Log weak spot</button>
+  </div></div>
+  <div class="row" style="justify-content:space-between">
+    ${prev?`<a class="btn ghost" href="#/lesson/${prev.id}">← ${esc(prev.title)}</a>`:'<span></span>'}
+    ${next?`<a class="btn" href="#/lesson/${next.id}">${esc(next.title)} →</a>`:'<a class="btn" href="#/practice">Finish: practice exams →</a>'}
+  </div>`;
+  // reveal answers in check-yourself
+  document.querySelectorAll('.lessonbody li').forEach(li=>{
+    if(li.innerHTML.includes('<strong>Answer:</strong>')){
+      const parts = li.innerHTML.split('<strong>Answer:</strong>');
+      li.innerHTML = parts[0] + ' <button class="ghost reveal" style="padding:2px 10px">Reveal answer</button><span class="ans" style="display:none"><br><strong>Answer:</strong>' + parts.slice(1).join('<strong>Answer:</strong>') + '</span>';
+      li.querySelector('.reveal').onclick = e => { li.querySelector('.ans').style.display='inline'; e.target.remove(); };
+    }
+  });
+  $('#bmBtn').onclick = () => { S.bookmarks = bm ? S.bookmarks.filter(x=>x!==id) : [...S.bookmarks,id]; save(); viewLesson(id); };
+  $('#noteBox').oninput = e => { S.notes[id] = e.target.value; save(); };
+  $('#doneBtn').onclick = () => { S.status[id] = st==='done' ? undefined : 'done'; if(!S.status[id]) delete S.status[id]; save(); renderSidebar(id); viewLesson(id); };
+  $('#reviewBtn').onclick = () => { S.status[id] = st==='review' ? undefined : 'review'; if(!S.status[id]) delete S.status[id]; save(); renderSidebar(id); viewLesson(id); };
+  $('#weakBtn').onclick = () => {
+    const t = prompt('What did you miss in "'+l.title+'"?'); if(!t) return;
+    S.weak.push({id:Date.now(), lesson:id, text:t, date:new Date().toISOString().slice(0,10)}); save(); alert('Logged to Weak Spots.');
+  };
+  window.scrollTo(0,0);
+}
+
+/* flashcards */
+let fc = {deck:[], i:0, flipped:false};
+function allTerms(){ return LESSONS.flatMap(l => l.terms.map(t=>({...t, lesson:l.title, lessonId:l.id, module:l.module}))); }
+function viewFlashcards(){
+  const terms = allTerms();
+  $('#main').innerHTML = `<h1>Flashcards</h1><p class="muted">${terms.length} key terms from all 85 lessons.</p>
+  <div class="row"><select id="fcScope"><option value="0">All modules</option>${C.modules.map(m=>`<option value="${m.module}">Module ${m.module}: ${esc(m.name)}</option>`).join('')}</select>
+  <button id="fcShuffle">Shuffle deck</button><span class="muted" id="fcCount"></span></div>
+  <div class="flash" id="flash"><div class="flashinner">
+    <div class="face front"><div class="muted small" id="fcMeta"></div><div class="term" id="fcTerm"></div><div class="muted small">tap to flip</div></div>
+    <div class="face back"><div id="fcDef" style="font-size:1.1rem"></div></div>
+  </div></div>
+  <div class="row" style="justify-content:center"><button class="ghost" id="fcPrev">← Prev</button>
+  <button class="ghost" id="fcKnow">✓ I know this</button><button class="warnbtn" id="fcDont">✗ Still learning</button>
+  <button class="ghost" id="fcNext">Next →</button></div>`;
+  function build(shuffle){
+    const scope = +$('#fcScope').value;
+    fc.deck = terms.filter(t=>!scope || t.module===scope);
+    if(shuffle) fc.deck.sort(()=>Math.random()-.5);
+    fc.i = 0; show();
+  }
+  function show(){
+    const t = fc.deck[fc.i]; if(!t) return;
+    $('#flash').classList.remove('flipped'); fc.flipped=false;
+    $('#fcTerm').textContent = t.term; $('#fcDef').textContent = t.def;
+    $('#fcMeta').textContent = `Module ${t.module} · ${t.lesson}` + (S.knownTerms[t.term] ? ' · ✓ known' : '');
+    $('#fcCount').textContent = `Card ${fc.i+1} of ${fc.deck.length}`;
+  }
+  $('#flash').onclick = () => { fc.flipped=!fc.flipped; $('#flash').classList.toggle('flipped',fc.flipped); };
+  $('#fcNext').onclick = () => { fc.i=(fc.i+1)%fc.deck.length; show(); };
+  $('#fcPrev').onclick = () => { fc.i=(fc.i-1+fc.deck.length)%fc.deck.length; show(); };
+  $('#fcKnow').onclick = () => { S.knownTerms[fc.deck[fc.i].term]=true; save(); $('#fcNext').click(); };
+  $('#fcDont').onclick = () => { delete S.knownTerms[fc.deck[fc.i].term]; save(); $('#fcNext').click(); };
+  $('#fcScope').onchange = () => build(false);
+  $('#fcShuffle').onclick = () => build(true);
+  build(true);
+}
+
+/* quiz / practice */
+function allQuestions(){ return LESSONS.flatMap(l => l.questions.filter(q=>q.a).map(q=>({...q, lesson:l.title, lessonId:l.id, module:l.module, domain:l.domain}))); }
+function quizUI(el, questions, timed){
+  let i=0, correct=0, timer=null, remain = timed ? questions.length*60 : 0;
+  function show(){
+    if(i>=questions.length){
+      clearInterval(timer);
+      const score = pct(correct, questions.length);
+      el.innerHTML = `<div class="card"><h2>Done — ${correct}/${questions.length} (${score}%)</h2>
+      <p class="muted">${score>=85?'At or above the 85% readiness bar.':'Below the 85% bar — log the misses as weak spots and re-study those lessons.'}</p>
+      <div class="row"><button onclick="location.hash='#/practice'">Practice log</button><button class="ghost" onclick="location.hash='#/weak'">Weak spots</button></div></div>`;
+      if(timed){ S.scores.push({date:new Date().toISOString().slice(0,10), score, total:questions.length}); save(); }
+      return;
+    }
+    const q = questions[i];
+    el.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><span class="muted">Question ${i+1} of ${questions.length} · Module ${q.module} · ${esc(q.lesson)}</span>${timed?`<span class="pill" id="timer"></span>`:''}</div>
+    ${bar(i,questions.length)}<p style="font-size:1.1rem">${esc(q.q)}</p>
+    <div class="qa" id="qa"><button class="ghost" id="reveal">Reveal answer</button><div class="ans"><strong>Answer:</strong> ${esc(q.a)}</div></div>
+    <div class="row"><button id="got">✓ I got it</button><button class="warnbtn" id="missed">✗ I missed it</button></div></div>`;
+    if(timed){ const t=$('#timer'); const tick=()=>{ if(t) t.textContent = Math.floor(remain/60)+':'+String(remain%60).padStart(2,'0'); if(remain--<=0){clearInterval(timer); i=questions.length; show();} }; tick(); clearInterval(timer); timer=setInterval(tick,1000); }
+    $('#reveal').onclick = () => $('#qa').classList.add('open');
+    $('#got').onclick = () => { correct++; i++; show(); };
+    $('#missed').onclick = () => { S.weak.push({id:Date.now()+i, lesson:q.lessonId, text:q.q, date:new Date().toISOString().slice(0,10)}); save(); i++; show(); };
+  }
+  show();
+}
+function viewQuiz(){
+  const qs = allQuestions();
+  $('#main').innerHTML = `<h1>Quiz</h1><p class="muted">${qs.length} check-yourself questions from the lessons. Answer out loud, reveal, grade yourself honestly. Misses go to Weak Spots automatically.</p>
+  <div class="card"><div class="row"><select id="qScope"><option value="0">All modules</option>${C.modules.map(m=>`<option value="${m.module}">Module ${m.module}: ${esc(m.name)}</option>`).join('')}</select>
+  <select id="qCount"><option>10</option><option>20</option><option>30</option></select>
+  <button id="qStart">Start quiz</button></div></div><div id="quizArea"></div>`;
+  $('#qStart').onclick = () => {
+    const scope=+$('#qScope').value, n=+$('#qCount').value;
+    const pool = qs.filter(q=>!scope||q.module===scope).sort(()=>Math.random()-.5).slice(0,n);
+    quizUI($('#quizArea'), pool, false);
+  };
+}
+function viewPractice(){
+  const qs = allQuestions();
+  $('#main').innerHTML = `<h1>Practice Exams</h1>
+  <div class="card"><h2>Timed practice</h2><p class="muted">Domain-weighted mix from lesson questions, 1 minute per question, self-graded. Score logs automatically. Book the real exam after two 85%+ scores.</p>
+  <div class="row"><select id="pCount"><option>30</option><option>60</option><option>90</option></select><button id="pStart">Start timed practice</button></div></div>
+  <div id="quizArea"></div>
+  <div class="card"><h2>Score log</h2>${S.scores.length?`<div class="tablewrap"><table><tr><th>Date</th><th>Score</th><th>Questions</th></tr>${S.scores.slice().reverse().map(s=>`<tr><td>${s.date}</td><td>${s.score}%</td><td>${s.total}</td></tr>`).join('')}</table></div>`:'<p class="muted">No practice scores logged yet.</p>'}
+  <h3>Log a score manually</h3><div class="row"><input type="date" id="mDate" value="${new Date().toISOString().slice(0,10)}"><input type="number" id="mScore" min="0" max="100" placeholder="Score %"><button class="ghost" id="mAdd">Add</button></div></div>`;
+  $('#pStart').onclick = () => {
+    const n=+$('#pCount').value, picked=[];
+    C.domains.forEach(d=>{ const want=Math.round(n*d.weight/100);
+      picked.push(...qs.filter(q=>q.domain===d.domain).sort(()=>Math.random()-.5).slice(0,want)); });
+    quizUI($('#quizArea'), picked.sort(()=>Math.random()-.5).slice(0,n), true);
+  };
+  $('#mAdd').onclick = () => { const v=+$('#mScore').value; if(!v&&v!==0) return;
+    S.scores.push({date:$('#mDate').value, score:v, total:'manual'}); save(); viewPractice(); };
+}
+
+function viewSchedule(){
+  const cw = currentWeek();
+  $('#main').innerHTML = `<h1>Weekly Study Schedule</h1>
+  <p class="muted">Starts Monday, January 4, 2027 · built around Konecta Mon–Fri 11 a.m.–8 p.m. · 85 lessons in 9 study weeks + 1 practice week.</p>
+  <div class="card"><h2>Daily template (~11 lessons, 8–9 hrs/week)</h2><ul>
+  <li><strong>Mon</strong> 8:45–9:45 p.m. — 2 lessons (2 × 25 min, 5-min break)</li>
+  <li><strong>Tue</strong> 9:30–10:15 a.m. — 1 lesson before shift</li>
+  <li><strong>Wed</strong> 8:45–9:45 p.m. — 2 lessons</li>
+  <li><strong>Thu</strong> 9:30–10:15 a.m. — 1 lesson before shift</li>
+  <li><strong>Fri</strong> 8:45–9:15 p.m. — 1 lesson, light night</li>
+  <li><strong>Sat</strong> late morning, ~2 hrs with breaks — 3 lessons + 1 lab/scenario</li>
+  <li><strong>Sun</strong> ~1 hr — 1 lesson or review + module-end check + weak-spots review</li></ul>
+  <p class="muted small">A missed session moves to Sunday; never double up the next day.</p></div>
+  ${WEEKS.map(w=>`<div class="card ${cw.week&&cw.week[0]===w[0]?'weeknow':''}"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Week ${w[0]} <span class="muted small">${w[1]}, 2027</span></h2>${cw.week&&cw.week[0]===w[0]?'<span class="pill">THIS WEEK</span>':''}<span class="tag">${w[4]} lessons</span></div><p>${esc(w[3])}</p></div>`).join('')}
+  <div class="card"><h2>Rules that keep it alive</h2><ul>
+  <li>Mastery over speed: a lesson counts only when its mastery check passes.</li>
+  <li>Every Sunday: re-quiz the week's weak spots.</li>
+  <li>Subnetting week (Week 4) is the hardest — drills daily; repeat failures Sunday.</li>
+  <li>If a week slips, shift everything one week. The schedule bends; it does not break.</li></ul></div>`;
+}
+
+function viewWeak(){
+  $('#main').innerHTML = `<h1>Weak Spots</h1><p class="muted">Every miss, logged. Review weekly until each one is dead.</p>
+  <div class="card"><h2>Add a weak spot</h2><div class="row"><select id="wLesson">${LESSONS.map(l=>`<option value="${l.id}">M${l.module} · ${esc(l.title)}</option>`).join('')}</select></div>
+  <p><textarea id="wText" placeholder="What did you miss? What's the correct idea?"></textarea></p>
+  <button id="wAdd">Add weak spot</button></div>
+  ${S.weak.length?S.weak.slice().reverse().map(w=>{const l=byId[w.lesson];return `<div class="card"><div class="row" style="justify-content:space-between"><span class="muted small">${w.date} · ${l?`<a href="#/lesson/${l.id}">${esc(l.title)}</a> (Objective ${l.objective})`:''}</span><button class="ghost" data-del="${w.id}" style="padding:4px 12px">Delete</button></div><p>${esc(w.text)}</p></div>`;}).join(''):'<div class="card muted">No weak spots logged. Either you are crushing it or not grading honestly.</div>'}
+  ${S.bookmarks.length?`<div class="card"><h2>Bookmarks</h2>${S.bookmarks.map(id=>{const l=byId[id];return l?`<a class="lessonlink" href="#/lesson/${id}">★<span>${esc(l.title)}</span><span class="obj">${l.objective}</span></a>`:'';}).join('')}</div>`:''}`;
+  $('#wAdd').onclick = () => { const t=$('#wText').value.trim(); if(!t) return;
+    S.weak.push({id:Date.now(), lesson:$('#wLesson').value, text:t, date:new Date().toISOString().slice(0,10)}); save(); viewWeak(); };
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{ S.weak=S.weak.filter(w=>w.id!=b.dataset.del); save(); viewWeak(); });
+}
+
+function viewSearch(q){
+  q = q.toLowerCase();
+  const hits = LESSONS.filter(l => l.title.toLowerCase().includes(q) || l.html.toLowerCase().includes(q) ||
+    l.terms.some(t=>t.term.toLowerCase().includes(q)));
+  $('#main').innerHTML = `<h1>Search</h1><p class="muted">${hits.length} lesson${hits.length===1?'':'s'} matching “${esc(q)}”</p>` +
+    (hits.length?hits.map(l=>`<div class="card"><a href="#/lesson/${l.id}"><strong>${esc(l.title)}</strong></a>
+      <div class="muted small">Module ${l.module}: ${esc(l.moduleName)} · Objective ${l.objective}</div></div>`).join('')
+      :'<div class="card muted">Nothing found. Try a term like “VLAN”, “subnet”, or “DNS”.</div>');
+}
+
+/* ---------- router ---------- */
+function route(){
+  const h = location.hash || '#/dashboard';
+  const parts = h.replace('#/','').split('/');
+  document.querySelectorAll('#topnav a').forEach(a=>a.classList.toggle('active', a.getAttribute('href')==='#/'+parts[0]));
+  $('#sidebar').classList.remove('open'); $('#topnav').classList.remove('open');
+  renderSidebar(parts[0]==='lesson'?parts[1]:null);
+  if(parts[0]==='lesson') viewLesson(parts[1]);
+  else if(parts[0]==='course') viewCourse();
+  else if(parts[0]==='flashcards') viewFlashcards();
+  else if(parts[0]==='quiz') viewQuiz();
+  else if(parts[0]==='schedule') viewSchedule();
+  else if(parts[0]==='weak') viewWeak();
+  else if(parts[0]==='practice') viewPractice();
+  else if(parts[0]==='search') viewSearch(decodeURIComponent(parts.slice(1).join('/')));
+  else viewDashboard();
+}
+window.addEventListener('hashchange', route);
+$('#menuBtn').onclick = () => { $('#sidebar').classList.toggle('open'); $('#topnav').classList.toggle('open'); };
+$('#searchInput').addEventListener('keydown', e => { if(e.key==='Enter' && e.target.value.trim()) location.hash = '#/search/' + encodeURIComponent(e.target.value.trim()); });
+route();
